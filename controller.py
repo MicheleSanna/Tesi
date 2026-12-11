@@ -71,6 +71,7 @@ class BronchoscopeController(Sofa.Core.Controller):
         self.insertion = 0.0                    # [m] avanzamento della mano dalla posa iniziale
         self.roll = 0.0                         # [rad] rotazione della mano attorno all'asse
         self.levers = np.zeros(2)               # posizione delle leve in [-1, 1]
+        self.tensions = {name: 0.0 for name in scope.cables}   # [N] tensioni (cavo elastico)
 
         self.command = np.zeros(4)              # comando one-shot da codice (set_command)
         self.keyboard = keyboard                # WindowsKeyboard / LinuxKeyboard, o None (RL)
@@ -168,6 +169,8 @@ class BronchoscopeController(Sofa.Core.Controller):
         self.insertion, self.roll = 0.0, 0.0
         self.levers[:] = 0.0
         self.command[:] = 0.0
+        for name in self.tensions:
+            self.tensions[name] = 0.0
         self._write_hand()
         self._write_cables()
 
@@ -182,6 +185,14 @@ class BronchoscopeController(Sofa.Core.Controller):
         for data in (self.dofs.velocity, self.dofs.free_velocity):
             with data.writeableArray() as vel:
                 vel[:] = 0.0
+        rest = self.scope.rest_dofs          # trave a riposo (cable_actuation = "rest_shape")
+        if rest is not None:
+            for data in (rest.position, rest.free_position):
+                with data.writeableArray() as pos:
+                    pos[:] = start
+            for data in (rest.velocity, rest.free_velocity):
+                with data.writeableArray() as vel:
+                    vel[:] = 0.0
         self.scope.update_guide()
 
     # --- Mano e cavi --------------------------------------------------------------
@@ -229,11 +240,63 @@ class BronchoscopeController(Sofa.Core.Controller):
         Con il gioco g: accorciamento = leva * (corsa + g) - g, cioe' a leva neutra entrambi i
         cavi possono allungarsi di g senza tirare, e a fondo corsa si ha comunque la curvatura
         massima."""
-        stroke = self.params.max_cable_displacement
+        stroke = self.params.lever_stroke
         slack = self.params.cable_slack
         for lever, (positive, negative) in zip(self.levers[:self.n_levers], LEVERS):
-            self.scope.cables[positive].value = [float(lever * (stroke + slack) - slack)]
-            self.scope.cables[negative].value = [float(-lever * (stroke + slack) - slack)]
+            if self.params.cable_actuation != "direct":
+                continue        # forma a riposo comandata: vedi sotto
+            if self.params.actuated_cable_model == "elastic":
+                # accorciamento dovuto alla sola flessione nel piano della coppia: meta' della
+                # differenza tra i due cavi. La parte comune (la sezione che si allunga o si
+                # accorcia, o si torce, che allunga tutti i cavi insieme) si cancella: nel modello
+                # a travi la sezione di curvatura si allunga di decimi di mm mentre si piega, e
+                # misurato cavo per cavo questo metteva in tensione anche i cavi laschi
+                bend = 0.5 * (float(self.scope.cables[positive].displacement.value)
+                              - float(self.scope.cables[negative].displacement.value))
+                self._write_elastic_cable(positive, lever * (stroke + slack) - slack, bend)
+                self._write_elastic_cable(negative, -lever * (stroke + slack) - slack, -bend)
+            elif self.params.actuated_cable_model == "force":
+                # tensione proporzionale alla leva oltre il gioco (stessa zona morta degli altri
+                # modelli, in frazione della corsa): a fondo corsa max_cable_force
+                play = slack / (stroke + slack)
+                for name, side in ((positive, lever), (negative, -lever)):
+                    fraction = min(max((side - play) / (1.0 - play), 0.0), 1.0)
+                    self._write_tension(name, fraction * self.params.max_cable_force)
+            else:
+                self.scope.cables[positive].value = [float(lever * (stroke + slack) - slack)]
+                self.scope.cables[negative].value = [float(-lever * (stroke + slack) - slack)]
+        if self.params.cable_actuation != "direct":
+            # forma a riposo comandata (trucco di TIRREX): accorciamento con segno di ogni leva,
+            # con il gioco come zona morta attorno al neutro; a fondo corsa la curvatura massima
+            shortening = [max(abs(l) * (stroke + slack) - slack, 0.0) * math.copysign(1.0, l)
+                          for l in self.levers]
+            if self.n_levers < 2:
+                shortening[1] = 0.0
+            if self.params.cable_actuation == "rest_shape":
+                # arco in forma chiusa: angolo = accorciamento / distanza cavo-asse
+                d = self.params.cable_offset
+                self.scope.set_rest_bend(shortening[0] / d, shortening[1] / d)
+            else:
+                # trave fantasma simulata ("rest_shape_sim"): cavi antagonisti a +d / -d
+                for s, (positive, negative) in zip(shortening[:self.n_levers], LEVERS):
+                    self.scope.cables[positive].value = [float(s)]
+                    self.scope.cables[negative].value = [float(-s)]
+
+    def _write_elastic_cable(self, name, lever_shortening, current):
+        """Filo elastico (ScopeParams.cable_model = "elastic"): tensione = rigidezza del filo *
+        (accorciamento imposto dalla leva - accorciamento del cavo dovuto alla flessione della
+        sezione di curvatura, 'current'), tra 0 e max_cable_force. La tensione si avvicina a
+        quella della molla di una frazione cable_force_filter a ogni passo (vedi
+        ScopeParams.cable_stiffness_ratio)."""
+        p = self.params
+        target = min(max(p.cable_stiffness * (lever_shortening - current), 0.0), p.max_cable_force)
+        self._write_tension(name, self.tensions[name] + p.cable_force_filter * (target - self.tensions[name]))
+
+    def _write_tension(self, name, tension):
+        """Impone la tensione [N] di un cavo in modo "force" (cavo elastico o in forza)."""
+        self.tensions[name] = tension
+        dt = self.getContext().dt.value              # il valore e' un impulso: forza * dt
+        self.scope.cables[name].value = [float(tension * dt)]
 
     # --- Tastiera -----------------------------------------------------------------
     def _poll_keyboard(self):
@@ -310,7 +373,11 @@ class EndoscopeController(Sofa.Core.Controller):
     ritardo); nel training invece ogni passo aspetta la sua immagine."""
 
     def __init__(self, camera, maze_dofs, probe_ctrl, resolution=64, show_window=False,
-                 preview_resolution=320, save_dir=None, save_every=0, neural=None, *args, **kwargs):
+                 preview_resolution=320, save_dir=None, save_every=0, neural=None, every=1,
+                 *args, **kwargs):
+        """every: la finestra si aggiorna ogni 'every' passi di simulazione (uno per azione, quando
+        ogni azione e' divisa in piu' passi: scene_maze.CONTROL_SUBSTEPS); save_every conta in
+        unita' di 'every' passi."""
         Sofa.Core.Controller.__init__(self, *args, **kwargs)
         self.camera = camera                # EndoscopeCamera
         self.neural = neural                # NeuralBronchoscopeRenderer, o None (solo procedurale)
@@ -324,6 +391,7 @@ class EndoscopeController(Sofa.Core.Controller):
         self.show_window = show_window
         self.save_dir = save_dir
         self.save_every = save_every
+        self.every = max(1, int(every))
         self.step_count = 0
         self.last_rgb = None                # ultima immagine dell'agente (uint8, H x W x 3)
         self.last_depth = None              # ultima profondita' (float32, H x W, metri)
@@ -383,7 +451,10 @@ class EndoscopeController(Sofa.Core.Controller):
     # --- Evento SOFA: fine di ogni passo -----------------------------------------
     def onAnimateEndEvent(self, event):
         self.step_count += 1
-        saving = bool(self.save_dir) and self.save_every > 0 and self.step_count % self.save_every == 0
+        if self.step_count % self.every:
+            return   # passo intermedio di una azione: niente immagine
+        frame = self.step_count // self.every
+        saving = bool(self.save_dir) and self.save_every > 0 and frame % self.save_every == 0
         if not (self.show_window or saving):
             return   # in training (headless) le immagini le chiede l'ambiente con capture()
 

@@ -97,6 +97,15 @@ class ScopeParams:
     channel_radius: float = 0.0      # raggio del canale di lavoro (lo shaft e' un tubo)
     bending_core_radius: float = 4.0e-4   # raggio strutturale della sezione di curvatura (vedi sopra)
     poisson_ratio: float = 0.3
+    # Rigidezza a torsione della sezione di curvatura rispetto a quella a flessione (GJ / EI).
+    # Nelle vertebre vere e' molto rigida a torsione e morbida a flessione. Una trave a sezione
+    # piena avrebbe GJ / EI = 1 / (1 + Poisson) = 0.77: con l'anima sottile della sezione di
+    # curvatura la torsione diventa minuscola, e la punta si torce facilmente (urti, attrito, la
+    # dinamica stessa della piegatura). Torcendosi, tutti i cavi si avvolgono a elica e si
+    # allungano insieme: in prova (cavo elastico, in aria) di ~0.3 mm, piu' del gioco, e anche
+    # i cavi a leva neutra andavano in tensione. BeamAdapter usa il Poisson solo per
+    # G = E / (2 (1 + nu)) (taglio trascurato), quindi si ottiene con nu = 1 / ratio - 1.
+    bending_torsion_ratio: float = 10.0
     density: float = 1100.0          # [kg/m^3] densita' media (polimero + fibre + cavi)
     # Peso dello strumento. E' trascurabile (~0.08 N/m: 0.008 N su 10 cm inseriti) rispetto alle
     # forze di contatto, ma lo farebbe appoggiare per tutta la lunghezza sul fondo del tubo
@@ -111,7 +120,11 @@ class ScopeParams:
     # (beam_damping, che e' il rayleighStiffness di AdaptiveBeamForceFieldAndMass).
     rayleigh_stiffness: float = 0.0  # Rayleigh di rigidezza dell'integratore (tutto il nodo)
     rayleigh_mass: float = 0.1       # Rayleigh di massa dell'integratore
-    beam_damping: float = 0.1        # Rayleigh di rigidezza delle sole travi
+    # Rayleigh di rigidezza delle sole travi [s] (None = 0.03 con il cavo elastico, 0.1 con gli
+    # altri due modelli, in cui la tensione non dipende dalla curvatura e il ritardo non conta). E' anche il tempo di risposta della sezione di curvatura a una variazione di
+    # tensione: con il cavo elastico la tensione si ricalcola a ogni passo dalla curvatura, e con
+    # 0.1 s (10 passi di ritardo) il ciclo leva -> tensione -> curvatura oscillava di +-30 gradi.
+    beam_damping: float = None
 
     # cavi
     cable_ways: int = 2              # 2 = su/giu' (broncoscopio standard), 4 = anche sinistra/destra
@@ -128,9 +141,68 @@ class ScopeParams:
     # minuscola: se cambia troppo in fretta la punta "frusta" e la simulazione diverge (in prova:
     # stabile con la corsa intera in 50 passi, al limite in 25, divergente in 12).
     max_cable_rate: float = 0.02
+    # Modello del cavo:
+    #   "elastic"      filo elastico tra la leva e la punta (come un filo d'acciaio vero). La leva
+    #                  impone l'accorciamento del cavo all'estremita' della leva; la tensione e'
+    #                  quella di una molla tra quel punto e la sezione di curvatura:
+    #                      T = k_cavo * (accorciamento della leva - accorciamento reale)
+    #                  limitata tra 0 (un cavo non spinge) e max_cable_force. Al cavo si impone
+    #                  la tensione (CableConstraint in modo "force"), non la lunghezza.
+    #   "force"        la leva impone direttamente la tensione del cavo che tira: leva a fondo
+    #                  corsa = max_cable_force, a leva neutra (entro il gioco cable_slack_deg)
+    #                  nessuna tensione; l'antagonista resta sempre lasco. La curvatura e' quella
+    #                  che risulta dall'equilibrio con le pareti: in aria e' proporzionale alla
+    #                  leva, contro un carico la punta cede del tutto (nessuna rigidezza del filo).
+    #   "displacement" vecchio modello cinematico: la leva impone la lunghezza del cavo e il
+    #                  solutore dei vincoli trova la tensione (fino a max_cable_force).
+    # Perche' "elastic": con il vincolo cinematico, nei bronchi stretti, il limite di velocita'
+    # del cavo (max_cable_rate) faceva da "freno" anche ai cavi laschi; tutti e quattro i cavi
+    # andavano insieme a max_cable_force, comprimevano la sezione di curvatura molto oltre il suo
+    # carico di punta e la punta scattava a 1-2 m/s fuori dal lume. Con il filo elastico un
+    # cavo lasco non tira mai e la forza della leva sulla punta resta limitata e graduale.
+    cable_model: str = "elastic"
+    # Dove agiscono i cavi:
+    #   "direct"     sulla trave vera, nello stesso problema dei vincoli dei contatti: tensione,
+    #                contatto e curvatura si equilibrano tra loro (modello di cable_model).
+    #   "rest_shape" trucco di TIRREX.Endoscopy (SofaDefrost): la leva comanda la forma A RIPOSO
+    #                della trave vera (rest_position, con BeamInterpolation straight=False) invece
+    #                di tirare dei cavi su di essa. La trave vera non ha cavi: e' attratta
+    #                elasticamente verso la curvatura comandata e contro una parete cede con la sola
+    #                rigidezza della sezione di curvatura. Nessuna tensione dei cavi entra nel
+    #                problema dei contatti (niente saturazione dei cavi ne' "frusta" della punta),
+    #                ma nemmeno la rigidezza dei cavi tesi. cable_model e' ignorato.
+    #                La forma a riposo e' quella che avrebbe in aria la trave piegata dai cavi: un
+    #                arco a curvatura costante di angolo accorciamento / cable_offset (i cavi hanno
+    #                un occhiello su ogni nodo, quindi il momento e' uguale lungo tutta la sezione),
+    #                calcolato in forma chiusa (Bronchoscope.set_rest_bend).
+    #   "rest_shape_sim" come "rest_shape", ma la forma a riposo e' quella di una seconda trave
+    #                SIMULATA piegata dai cavi (nodo FormaRiposo), come la restBeam di TIRREX.
+    #                Tenuta per confronto: in prova la trave fantasma diverge (scatta da ~30 a
+    #                ~150 gradi in un passo, alla carena) con 4 cavi bilaterali come in TIRREX, con
+    #                un cavo bilaterale per leva (un cavo che spinge e' un'asta caricata di punta)
+    #                e con cavi solo a trazione con il gioco (sezione libera di lato, si torce).
+    cable_actuation: str = "direct"
+    # Rigidezza del filo come multiplo della rigidezza della sezione di curvatura vista dal cavo
+    # (bending_cable_stiffness). Piu' alta = la punta segue la leva in modo piu' rigido anche
+    # contro le pareti; piu' bassa = punta piu' cedevole. La tensione viene calcolata dallo stato
+    # all'inizio del passo (in modo esplicito), quindi la molla va filtrata (cable_force_filter).
+    cable_stiffness_ratio: float = 4.0
+    # Frazione della variazione di tensione applicata a ogni passo. La tensione si calcola dallo
+    # stato all'inizio del passo (in modo esplicito), e la sezione di curvatura risponde con un
+    # ritardo (beam_damping): un filtro veloce toglie smorzamento al ciclo leva -> tensione ->
+    # curvatura. In prova con il pilota automatico (ratio 4, beam_damping 0.03): con 0.2 la punta
+    # oscillava a 0.3 m/s in trachea senza toccare nulla; con 0.1 o 0.05 stabile (4 percorsi su 5
+    # fino in fondo ai bronchi). In aria la curvatura raggiunge quella comandata in ~0.2 s.
+    cable_force_filter: float = 0.1
 
     # contatto
     sphere_spacing: float = None     # distanza tra le sfere di collisione (None = radius)
+    # Forma del collider dello strumento:
+    #   "spheres"  fila di sfere sovrapposte lungo l'asse (una ogni sphere_spacing)
+    #   "capsules" una capsula (cilindro con estremita' sferiche) per ogni trave, tra due nodi
+    #              consecutivi: superficie continua, meno elementi. Richiede il plugin
+    #              CollisionOBBCapsule e NewProximityIntersection (vedi scene_maze.py)
+    collider: str = "spheres"
 
     # mano dell'operatore (molla mano -> base)
     # La rigidezza angolare deve essere alta: la base regge un braccio di leva di decine di cm e
@@ -151,14 +223,30 @@ class ScopeParams:
     def __post_init__(self):
         if self.cable_ways not in (2, 4):
             raise ValueError(f"cable_ways deve essere 2 o 4, non {self.cable_ways!r}")
+        if self.collider not in ("spheres", "capsules"):
+            raise ValueError(f"collider sconosciuto: {self.collider!r} (spheres o capsules)")
+        if self.cable_model not in ("elastic", "force", "displacement"):
+            raise ValueError(f"cable_model sconosciuto: {self.cable_model!r} "
+                             "(elastic, force o displacement)")
+        if self.cable_actuation not in ("direct", "rest_shape", "rest_shape_sim"):
+            raise ValueError(f"cable_actuation sconosciuto: {self.cable_actuation!r} "
+                             "(direct, rest_shape o rest_shape_sim)")
         if self.bending_length >= self.length:
             raise ValueError("la sezione di curvatura deve essere piu' corta dello strumento")
         self.cable_offset = self.cable_offset or 0.7 * self.radius
+        if self.beam_damping is None:
+            self.beam_damping = 0.03 if self.actuated_cable_model == "elastic" else 0.1
         self.sphere_spacing = self.sphere_spacing or self.radius
         self.introducer_radius = self.introducer_radius or 2.2 * self.radius
         self.introducer_ring_spacing = self.introducer_ring_spacing or 6.0 * self.radius
 
     # --- grandezze derivate --------------------------------------------------------
+    @property
+    def actuated_cable_model(self):
+        """Modello dei cavi effettivamente usato: con la forma a riposo comandata ("rest_shape",
+        "rest_shape_sim") la leva impone sempre lo spostamento."""
+        return "displacement" if self.cable_actuation != "direct" else self.cable_model
+
     @property
     def shaft_length(self):
         """Lunghezza del tubo di inserimento (tutto tranne la sezione di curvatura) [m]."""
@@ -180,6 +268,37 @@ class ScopeParams:
     def max_cable_displacement(self):
         """Accorciamento del cavo [m] che da' la curvatura massima: arco = d * angolo."""
         return self.cable_offset * math.radians(self.max_bend_deg)
+
+    @property
+    def bending_poisson_ratio(self):
+        """Poisson "equivalente" della sezione di curvatura che da' GJ / EI = bending_torsion_ratio
+        (sezione circolare: J = 2 I, quindi GJ / EI = 1 / (1 + nu)). Puo' essere negativo: in
+        BeamAdapter serve solo a calcolare il modulo di taglio G della torsione."""
+        nu = 1.0 / self.bending_torsion_ratio - 1.0
+        if not -1.0 < nu <= 0.5:
+            raise ValueError(f"bending_torsion_ratio = {self.bending_torsion_ratio}: deve essere > 0.67")
+        return nu
+
+    @property
+    def bending_cable_stiffness(self):
+        """Rigidezza della sezione di curvatura vista da un cavo [N/m]: tensione per unita' di
+        accorciamento in aria. Momento T * d -> curvatura T * d / EI -> angolo T * d * L / EI ->
+        accorciamento d * angolo, quindi k = EI / (d^2 * L)."""
+        return self.bending_section_stiffness / (self.cable_offset ** 2 * self.bending_length)
+
+    @property
+    def cable_stiffness(self):
+        """Rigidezza del filo [N/m] (solo cable_model = "elastic")."""
+        return self.cable_stiffness_ratio * self.bending_cable_stiffness
+
+    @property
+    def lever_stroke(self):
+        """Corsa della leva in accorciamento del cavo [m] per la curvatura massima in aria. Con il
+        filo elastico la leva deve tirare anche l'allungamento del filo: in aria la tensione e'
+        k_curv * a (a = accorciamento della sezione) e il filo si allunga di k_curv * a / k_cavo."""
+        if self.actuated_cable_model == "elastic":
+            return self.max_cable_displacement * (1.0 + 1.0 / self.cable_stiffness_ratio)
+        return self.max_cable_displacement
 
     @property
     def cable_slack(self):
@@ -243,8 +362,13 @@ def build_geometry(p: ScopeParams) -> ScopeGeometry:
     n_nodes = len(node_s)
     edges = np.stack([np.arange(n_nodes - 1), np.arange(1, n_nodes)], axis=1)
 
-    n_spheres = int(math.ceil(p.length / p.sphere_spacing)) + 1
-    sphere_s = np.linspace(0.0, p.length, n_spheres)
+    if p.collider == "capsules":
+        # estremi delle capsule = nodi delle travi (una capsula per trave)
+        sphere_s = node_s.copy()
+    else:
+        n_spheres = int(math.ceil(p.length / p.sphere_spacing)) + 1
+        sphere_s = np.linspace(0.0, p.length, n_spheres)
+    n_spheres = len(sphere_s)
     sphere_node = np.abs(sphere_s[:, None] - node_s[None, :]).argmin(axis=1)
     sphere_local = np.zeros((n_spheres, 3))
     sphere_local[:, 0] = sphere_s - node_s[sphere_node]
@@ -343,6 +467,7 @@ class Bronchoscope:
     mouth: np.ndarray            # posizione iniziale della punta, appena fuori dal paziente
     guide: object                # PartialFixedProjectiveConstraint dei nodi dentro il tubo introduttore
     introducer_end: float        # [m] fine del tubo introduttore: distanza da mouth lungo axis
+    rest_dofs: object = None     # MechanicalObject della trave a riposo (solo cable_actuation = "rest_shape_sim")
 
     def nodes_in_introducer(self):
         """Indici dei nodi che in questo momento stanno dentro il tubo introduttore, cioe' che
@@ -369,6 +494,33 @@ class Bronchoscope:
                     continue        # free_position puo' essere vuoto prima del primo passo
                 with data.writeableArray() as pos:
                     pos[inside] = self._center_on_axis(pos[inside])
+
+    def set_rest_bend(self, bend_up, bend_left):
+        """Forma a riposo della sezione di curvatura (cable_actuation = "rest_shape"): arco a
+        curvatura costante piegato di bend_up [rad] verso +Z locale (cavo "su") e bend_left [rad]
+        verso +Y locale (cavo "sinistra"); lo shaft resta dritto. L'angolo totale e' limitato a
+        max_bend_deg (con le due leve a fondo corsa sarebbe 1.41 volte tanto). Si scrive nella
+        posa iniziale dello strumento: BeamAdapter usa solo le trasformazioni relative tra nodi."""
+        geom, p = self.geometry, self.params
+        b = np.array([0.0, bend_left, bend_up])
+        theta = float(np.linalg.norm(b))
+        limit = math.radians(p.max_bend_deg)
+        if theta > limit:
+            b, theta = b * (limit / theta), limit
+        poses = np.array(self.start_poses, dtype=float)
+        if theta > 1e-9:
+            i0 = geom.bending_start_node
+            s = geom.node_abscissa[i0:] - geom.node_abscissa[i0]
+            kappa = theta / p.bending_length
+            u = b / theta                                   # direzione della piega (locale)
+            a = kappa * s                                   # angolo di ogni nodo
+            local = (np.outer(np.sin(a), [1.0, 0.0, 0.0]) + np.outer(1.0 - np.cos(a), u)) / kappa
+            q0 = R.from_quat(poses[i0, 3:7])
+            poses[i0:, 0:3] = poses[i0, 0:3] + q0.apply(local)
+            hinge = np.cross([1.0, 0.0, 0.0], u)             # asse di rotazione locale
+            poses[i0:, 3:7] = (q0 * R.from_rotvec(np.outer(a, hinge))).as_quat()
+        with self.dofs.rest_position.writeableArray() as rest:
+            rest[:] = poses
 
     def _center_on_axis(self, poses):
         """Pose (K, 7) riportate sull'asse del tubo: si toglie lo scostamento trasversale della
@@ -405,6 +557,11 @@ def add_bronchoscope(root, tip_start, q0, p: ScopeParams, with_visual=True, intr
                                position=[poses[0].tolist()], showObject=with_visual,
                                showObjectScale=3.0 * p.radius)
 
+    # --- trave a riposo comandata dai cavi (solo cable_actuation = "rest_shape") ----------
+    rest_dofs, cables = None, {}
+    if p.cable_actuation == "rest_shape_sim":
+        rest_dofs, cables = _add_rest_beam(root, geom, p, poses, with_visual)
+
     # --- strumento -----------------------------------------------------------------------
     scope = root.addChild("Broncoscopio")
     if with_visual:
@@ -418,38 +575,14 @@ def add_bronchoscope(root, tip_start, q0, p: ScopeParams, with_visual=True, intr
     scope.addObject("EdgeSetTopologyContainer", name="topo", edges=geom.edges.tolist())
     dofs = scope.addObject("MechanicalObject", name="dofs", template="Rigid3d",
                            position=poses.tolist(), showObject=False)
+    if rest_dofs is not None:
+        # la forma a riposo delle travi e' quella (attuale) della trave fantasma
+        dofs.rest_position.setParent(rest_dofs.position)
 
-    # travi (BeamAdapter): proprieta' trave per trave, prima lo shaft poi la sezione di curvatura.
-    # Le travi dello shaft sono tubi (canale di lavoro), quelle della curvatura hanno la sezione
-    # piena "strutturale" (vedi sopra).
-    n_shaft, n_bend = len(geom.shaft_edges), len(geom.bending_edges)
-    scope.addObject("BeamInterpolation", name="interpolation", straight=True,
-                    radius=[p.radius] * n_shaft + [p.bending_core_radius] * n_bend,
-                    innerRadius=[p.channel_radius] * n_shaft + [0.0] * n_bend,
-                    defaultYoungModulus=[p.shaft_young_modulus] * n_shaft
-                                        + [p.bending_young_modulus] * n_bend,
-                    defaultPoissonRatio=[p.poisson_ratio] * (n_shaft + n_bend))
-    # Massa: concentrata sui nodi (UniformMass), non quella consistente di BeamAdapter
-    # (computeMass=False). La massa consistente distribuisce il peso con dei momenti che dipendono
-    # dalla configurazione, e la compensazione del peso (vedi sotto) non riusciva ad annullarlo
-    # (in prova restava ~12% del peso). Con masse ai nodi peso e compensazione sono esattamente
-    # opposti. Massa per unita' di lunghezza = densita' * sezione piena di raggio radius.
-    # SOFA stampa un WARNING ("Only one BaseMass is permitted in a Node... replaced"): e' atteso.
-    # AdaptiveBeamForceFieldAndMass e' sia force field sia massa; UniformMass lo sostituisce solo
-    # come massa e le travi continuano a funzionare (verificato: freccia di una mensola caricata
-    # in punta entro l'1% dalla teoria, curvatura con i cavi invariata).
-    scope.addObject("AdaptiveBeamForceFieldAndMass", name="beams", interpolation="@interpolation",
-                    computeMass=False, rayleighStiffness=p.beam_damping)
-    node_mass = p.density * math.pi * p.radius ** 2 * p.length / geom.n_nodes
-    # inerzia per unita' di massa (formato di UniformMass Rigid3d) di un tratto di asta lungo l:
-    # r^2/2 attorno all'asse, l^2/12 + r^2/4 attorno agli assi trasversali
-    l = p.length / (geom.n_nodes - 1)
-    i_axis, i_side = p.radius ** 2 / 2.0, l ** 2 / 12.0 + p.radius ** 2 / 4.0
-    scope.addObject("UniformMass", name="massa",
-                    vertexMass=f"{node_mass} 1 {i_axis} 0 0 0 {i_side} 0 0 0 {i_side}")
-    if not p.gravity:
-        _add_gravity_compensation(scope, geom.n_nodes, node_mass,
-                                  np.asarray(root.gravity.value, dtype=float))
+    # travi (BeamAdapter), massa e compensazione del peso (vedi _add_beam_mechanics). Con
+    # cable_actuation = "rest_shape" la forma a riposo non e' dritta: la legge a ogni passo da
+    # rest_position: scritto dal controller (set_rest_bend) o collegato alla trave fantasma.
+    _add_beam_mechanics(scope, geom, p, root, straight=p.cable_actuation == "direct")
 
     # molla mano -> base: tutti i 6 gradi di liberta' della base seguono la mano
     scope.addObject("RestShapeSpringsForceField", name="mano", points=[0],
@@ -467,8 +600,9 @@ def add_bronchoscope(root, tip_start, q0, p: ScopeParams, with_visual=True, intr
                             indices=[0], fixedDirections=_guide_directions(axis),
                             projectVelocity=True)
 
-    # --- cavi (SoftRobots) ---------------------------------------------------------------
-    cables = _add_cables(scope, geom, p, poses, root.dt.value)
+    # --- cavi (SoftRobots): sulla trave vera, o gia' messi sulla trave fantasma --------------
+    if p.cable_actuation == "direct":
+        cables = _add_cables(scope, geom, p, poses, root.dt.value)
 
     # --- collisione: sfere sovrapposte lungo l'asse ---------------------------------------
     # Posizioni date in coordinate GLOBALI (la mapping ricava quelle locali): sono anche le
@@ -478,7 +612,14 @@ def add_bronchoscope(root, tip_start, q0, p: ScopeParams, with_visual=True, intr
     col = scope.addChild("Collisione")
     col_dofs = col.addObject("MechanicalObject", name="dofs", template="Vec3d",
                              position=_to_world(poses, geom.sphere_node, geom.sphere_local).tolist())
-    col.addObject("SphereCollisionModel", radius=p.radius)
+    if p.collider == "capsules":
+        # capsule tra punti consecutivi (i nodi delle travi): la topologia a segmenti da' gli
+        # estremi di ogni capsula
+        n = len(geom.sphere_abscissa)
+        col.addObject("MeshTopology", name="topo", edges=[[i, i + 1] for i in range(n - 1)])
+        col.addObject("CapsuleCollisionModel", defaultRadius=p.radius)
+    else:
+        col.addObject("SphereCollisionModel", radius=p.radius)
     col.addObject("RigidMapping", input="@../dofs", output="@dofs", globalToLocalCoords=True,
                   rigidIndexPerPoint=geom.sphere_node.tolist())
 
@@ -500,18 +641,90 @@ def add_bronchoscope(root, tip_start, q0, p: ScopeParams, with_visual=True, intr
 
     print("=== Broncoscopio ===")
     print(f"  lunghezza {p.length * 1000:.0f} mm (curvatura {p.bending_length * 1000:.0f} mm), "
-          f"diametro {2000 * p.radius:.1f} mm, {geom.n_nodes} nodi, {len(geom.sphere_abscissa)} sfere")
+          f"diametro {2000 * p.radius:.1f} mm, {geom.n_nodes} nodi, "
+          f"{f'{len(geom.sphere_abscissa) - 1} capsule' if p.collider == 'capsules' else f'{len(geom.sphere_abscissa)} sfere'}")
     print(f"  EI shaft {p.shaft_bending_stiffness:.2g} N*m^2 (E = {p.shaft_young_modulus:.3g} Pa), "
           f"EI curvatura {p.bending_section_stiffness:.2g} N*m^2 (E = {p.bending_young_modulus:.3g} Pa)")
     print(f"  cavi: {p.cable_ways} vie, a {p.cable_offset * 1000:.2f} mm dall'asse, curvatura max "
           f"{p.max_bend_deg:g} gradi (corsa {p.max_cable_displacement * 1000:.2f} mm)")
+    print(f"  attuazione dei cavi: {p.cable_actuation} (modello {p.actuated_cable_model})")
     print(f"  mano: spinta max {p.max_push_force:.2f} N, coppia max {p.max_roll_torque * 1000:.1f} mN*m")
 
     bronchoscope = Bronchoscope(params=p, geometry=geom, node=scope, dofs=dofs, hand_dofs=hand_dofs,
                                 col_dofs=col_dofs, cables=cables, start_poses=poses, axis=axis,
-                                mouth=mouth, guide=guide, introducer_end=introducer_end)
+                                mouth=mouth, guide=guide, introducer_end=introducer_end,
+                                rest_dofs=rest_dofs)
     bronchoscope.update_guide()
     return bronchoscope
+
+
+def _add_beam_mechanics(node, geom: ScopeGeometry, p: ScopeParams, root, straight=True):
+    """Travi BeamAdapter, massa ai nodi e compensazione del peso nel nodo 'node' (che ha gia'
+    solutore, topologia e MechanicalObject Rigid3d dei nodi). straight=False: la forma a riposo
+    delle travi e' quella data da rest_position del MechanicalObject (riletta a ogni passo)."""
+    # travi (BeamAdapter): proprieta' trave per trave, prima lo shaft poi la sezione di curvatura.
+    # Le travi dello shaft sono tubi (canale di lavoro), quelle della curvatura hanno la sezione
+    # piena "strutturale" (vedi sopra).
+    n_shaft, n_bend = len(geom.shaft_edges), len(geom.bending_edges)
+    node.addObject("BeamInterpolation", name="interpolation", straight=straight,
+                   radius=[p.radius] * n_shaft + [p.bending_core_radius] * n_bend,
+                   innerRadius=[p.channel_radius] * n_shaft + [0.0] * n_bend,
+                   defaultYoungModulus=[p.shaft_young_modulus] * n_shaft
+                                       + [p.bending_young_modulus] * n_bend,
+                   defaultPoissonRatio=[p.poisson_ratio] * n_shaft
+                                       + [p.bending_poisson_ratio] * n_bend)
+    # Massa: concentrata sui nodi (UniformMass), non quella consistente di BeamAdapter
+    # (computeMass=False). La massa consistente distribuisce il peso con dei momenti che dipendono
+    # dalla configurazione, e la compensazione del peso (vedi sotto) non riusciva ad annullarlo
+    # (in prova restava ~12% del peso). Con masse ai nodi peso e compensazione sono esattamente
+    # opposti. Massa per unita' di lunghezza = densita' * sezione piena di raggio radius.
+    # SOFA stampa un WARNING ("Only one BaseMass is permitted in a Node... replaced"): e' atteso.
+    # AdaptiveBeamForceFieldAndMass e' sia force field sia massa; UniformMass lo sostituisce solo
+    # come massa e le travi continuano a funzionare (verificato: freccia di una mensola caricata
+    # in punta entro l'1% dalla teoria, curvatura con i cavi invariata).
+    node.addObject("AdaptiveBeamForceFieldAndMass", name="beams", interpolation="@interpolation",
+                   computeMass=False, rayleighStiffness=p.beam_damping)
+    node_mass = p.density * math.pi * p.radius ** 2 * p.length / geom.n_nodes
+    # inerzia per unita' di massa (formato di UniformMass Rigid3d) di un tratto di asta lungo l:
+    # r^2/2 attorno all'asse, l^2/12 + r^2/4 attorno agli assi trasversali
+    l = p.length / (geom.n_nodes - 1)
+    i_axis, i_side = p.radius ** 2 / 2.0, l ** 2 / 12.0 + p.radius ** 2 / 4.0
+    node.addObject("UniformMass", name="massa",
+                   vertexMass=f"{node_mass} 1 {i_axis} 0 0 0 {i_side} 0 0 0 {i_side}")
+    if not p.gravity:
+        _add_gravity_compensation(node, geom.n_nodes, node_mass,
+                                  np.asarray(root.gravity.value, dtype=float))
+
+
+def _add_rest_beam(root, geom: ScopeGeometry, p: ScopeParams, poses, with_visual):
+    """Trave a riposo simulata per cable_actuation = "rest_shape_sim" (trucco di TIRREX.Endoscopy).
+
+    E' una copia della catena di travi dello strumento (stessi nodi, stesse rigidezze) con un
+    proprio solutore, senza collisioni e con lo shaft fermo: si muove solo la sezione di
+    curvatura, piegata dai cavi. Le pose dei suoi nodi fanno da rest_position della trave vera
+    (BeamInterpolation straight=False): BeamAdapter usa solo le trasformazioni RELATIVE tra nodi
+    consecutivi, quindi non importa dove si trovi la trave fantasma nello spazio (resta nella posa
+    iniziale dello strumento) ne' come la trave vera sia stata spinta e ruotata.
+
+    I cavi impongono lo spostamento come in TIRREX: bilaterali, antagonisti a +d / -d, senza limite
+    di forza (la trave fantasma non tocca nulla); il gioco della leva e' una zona morta sul comando
+    (BronchoscopeController). Restituisce (MechanicalObject, cavi)."""
+    rest = root.addChild("FormaRiposo")
+    if with_visual:
+        rest.addObject("VisualStyle", displayFlags="hideBehaviorModels hideCollisionModels")
+    rest.addObject("EulerImplicitSolver", rayleighStiffness=p.rayleigh_stiffness,
+                   rayleighMass=p.rayleigh_mass)
+    rest.addObject("SparseLDLSolver", template="CompressedRowSparseMatrixd")
+    rest.addObject("EdgeSetTopologyContainer", name="topo", edges=geom.edges.tolist())
+    dofs = rest.addObject("MechanicalObject", name="dofs", template="Rigid3d",
+                          position=poses.tolist(), showObject=False)
+    _add_beam_mechanics(rest, geom, p, root, straight=True)
+    # shaft fermo fino al primo nodo della sezione di curvatura (da cui escono i cavi)
+    rest.addObject("FixedProjectiveConstraint", name="shaftFermo",
+                   indices=list(range(geom.bending_start_node + 1)))
+    rest.addObject("GenericConstraintCorrection")
+    cables = _add_cables(rest, geom, p, poses, root.dt.value, limit_force=False)
+    return dofs, cables
 
 
 def _guide_directions(axis):
@@ -542,7 +755,7 @@ def _add_gravity_compensation(scope, n_nodes, node_mass, gravity):
                     indices=list(range(n_nodes)), forces=forces.tolist())
 
 
-def _add_cables(scope, geom: ScopeGeometry, p: ScopeParams, poses, dt):
+def _add_cables(scope, geom: ScopeGeometry, p: ScopeParams, poses, dt, limit_force=True):
     """Crea i cavi tendinei: per ogni cavo un occhiello su ogni nodo della sezione di curvatura,
     a distanza cable_offset dall'asse. Tutti i punti di tutti i cavi stanno in un solo
     MechanicalObject (nodo "Cavi"); ogni CableConstraint usa i propri indici.
@@ -550,7 +763,10 @@ def _add_cables(scope, geom: ScopeGeometry, p: ScopeParams, poses, dt):
     Gli occhielli si danno in coordinate GLOBALI (globalToLocalCoords=True, la mapping ricava da
     sola quelle locali): CableConstraint misura la lunghezza a riposo del cavo durante l'init,
     prima che la mapping abbia calcolato le posizioni, e con coordinate locali vedrebbe tutti gli
-    occhielli nello stesso punto (lunghezza 0 -> forze enormi e simulazione che diverge)."""
+    occhielli nello stesso punto (lunghezza 0 -> forze enormi e simulazione che diverge).
+
+    limit_force=False: cavi della trave a riposo simulata (cable_actuation = "rest_shape_sim"):
+    bilaterali, senza gioco ne' limite di forza (vedi sotto)."""
     names = [n for lever in LEVERS[:p.cable_ways // 2] for n in lever]
     cable_nodes = list(range(geom.bending_start_node, geom.n_nodes))   # dalla base della curvatura alla punta
 
@@ -576,6 +792,25 @@ def _add_cables(scope, geom: ScopeGeometry, p: ScopeParams, poses, dt):
         # maxForce: SoftRobots lo confronta con la grandezza risolta dal solutore dei vincoli, che
         # e' un impulso (forza * dt), quindi la forza massima va moltiplicata per dt (con 30 e
         # dt = 0.01 il limite reale era 3000 N)
+        if p.actuated_cable_model in ("elastic", "force"):
+            # tensione imposta (aggiornata a ogni passo da BronchoscopeController), anche questa
+            # come impulso: value = T * dt, limitata tra 0 e max_cable_force * dt
+            cables[name] = node.addObject("CableConstraint", name=f"cavo_{name}",
+                                          indices=indices[name], hasPullPoint=False,
+                                          valueType="force", value=[0.0],
+                                          minForce=0.0, maxForce=p.max_cable_force * dt,
+                                          drawPoints=False, drawPullPoint=False)
+            continue
+        if not limit_force:
+            # trave a riposo simulata (cable_actuation = "rest_shape_sim"), come la restBeam di
+            # TIRREX: cavi BILATERALI senza gioco ne' limiti di forza, antagonisti a +d / -d. In
+            # prova diverge comunque (vedi ScopeParams.cable_actuation). Niente maxDispVariation:
+            # su un cavo bilaterale faceva oscillare il vincolo a passi alterni.
+            cables[name] = node.addObject("CableConstraint", name=f"cavo_{name}",
+                                          indices=indices[name], hasPullPoint=False,
+                                          valueType="displacement", value=[0.0],
+                                          drawPoints=False, drawPullPoint=False)
+            continue
         cables[name] = node.addObject("CableConstraint", name=f"cavo_{name}",
                                       indices=indices[name], hasPullPoint=False,
                                       valueType="displacement", value=[-p.cable_slack],

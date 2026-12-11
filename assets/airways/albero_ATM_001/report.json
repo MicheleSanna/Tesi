@@ -1,0 +1,33 @@
+{
+  "nodi": 581,
+  "radice": 1,
+  "biforcazione": 132,
+  "intermedio": 313,
+  "foglia": 135,
+  "segmenti": 580,
+  "generazione_max": 11,
+  "lunghezza_totale_mm": 2958.50872840637,
+  "volume_maschera_mm3": 50569.375,
+  "volume_modello_mm3": 49993.5,
+  "dice": 0.8782987757659076,
+  "maschera_coperta": 0.8732978210626491,
+  "modello_dentro_maschera": 0.883357336453739,
+  "anelli_tolti": 3,
+  "rametti_potati": 31,
+  "parametri": {
+    "airways": "TrainBatch1/labelsTr/ATM_001_0000.nii.gz",
+    "outdir": "albero_ATM_001",
+    "labels": null,
+    "spacing": 0.5,
+    "prune_k": 1.2,
+    "prune_mm": 1.0,
+    "tol_rel": 0.35,
+    "tol_min": 0.4,
+    "tol_max": 2.0,
+    "radius_change": 0.25,
+    "min_seg_mm": 3.0,
+    "radius": "area",
+    "area_cap": 1.6,
+    "smooth_mm": 2.0
+  }
+}

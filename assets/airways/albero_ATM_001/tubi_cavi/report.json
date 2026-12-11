@@ -1,0 +1,26 @@
+{
+  "albero": "/home/michele/University/Tesi/Lungs/albero_ATM_001/albero.json",
+  "lati": 10,
+  "n_vertici": 30684,
+  "n_triangoli": 61904,
+  "segmenti": 580,
+  "parametri": {
+    "albero": "albero_ATM_001/albero.json",
+    "outdir": "albero_ATM_001/tubi_cavi",
+    "lati": 10,
+    "vertici_sul_cerchio": false,
+    "raggio": "raggio_mm",
+    "raggio_min": 0.3,
+    "parete": 1.0,
+    "parete_rapporto": 0.3,
+    "parete_max": 2.5,
+    "chiuso": false,
+    "salda": 0.001,
+    "separati": false
+  },
+  "volume_mm3": 48562.663941391394,
+  "area_mm2": 78571.26055759008,
+  "genere": 135,
+  "manifold": true,
+  "componenti": 1
+}

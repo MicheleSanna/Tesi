@@ -1,0 +1,57 @@
+{
+  "albero": "/home/michele/University/Tesi/Lungs/albero_ATM_001/albero.json",
+  "lato_cubo_mm": 257.647292208091,
+  "cubo_mm": {
+    "min": [
+      -146.6718351396686,
+      7.310599729769052,
+      567.0651968407107
+    ],
+    "max": [
+      110.97545706842243,
+      264.95789193786004,
+      824.7124890488017
+    ]
+  },
+  "n_vertici": 42358,
+  "n_triangoli": 84712,
+  "triangoli_cavita": 70120,
+  "volume_blocco_mm3": 17054045.04937809,
+  "volume_cavita_mm3": 49130.27011891827,
+  "genere": 0,
+  "manifold": true,
+  "componenti": 1,
+  "qualita_superficie": {
+    "chiusa": true,
+    "altezza_min_mm": 0.11603703750764696,
+    "triangoli_altezza_<0.05mm": 0,
+    "triangoli_altezza_<0.1mm": 0,
+    "angolo_tra_facce_max_deg": 153.21607994711903,
+    "spigoli_>40deg": 4569
+  },
+  "parametri": {
+    "albero": "albero_ATM_001/albero.json",
+    "outdir": "albero_ATM_001/blocco",
+    "margine": 10.0,
+    "lati": 10,
+    "passo": 1.0,
+    "margine_taglio": 0.3,
+    "lato_cubo": 10.0,
+    "raggio": "raggio_mm",
+    "raggio_min": 0.3,
+    "tetra": true,
+    "qualita": 1.5,
+    "diedro": 12.0,
+    "no_mmg": false,
+    "volume_max": 0.0
+  },
+  "tetra": {
+    "n_nodi": 129985,
+    "n_tetraedri": 655376,
+    "volume_mm3": 17054046.860544957,
+    "volume_min_mm3": 0.0003451695308335006,
+    "diedro_min_deg": 1.6460439511235287,
+    "tetraedri_diedro_<5deg": 400,
+    "switch_tetgen": "pq1.5/12.0Y + mmg3d -optim -nosurf"
+  }
+}

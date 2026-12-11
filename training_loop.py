@@ -8,8 +8,14 @@ Il reward include la penalita' per il contatto con le pareti (CONTACT_PENALTY in
 
 USO
   python training_loop.py         -> addestra e salva i pesi della rete in dqn_maze<passo>.pt
+  python training_loop.py --scene simple --obs camera --camera-res 96 --goal deepest --steps 100000
+                                  -> scena semplice (solo i tubi delle vie aeree, scene_simple.py),
+                                     pesi in dqn_simple<passo>.pt
+  Opzioni: --scene maze|simple, --obs state|camera, --camera-res 64|96|128, --goal (solo simple:
+  deepest | random | id del nodo), --steps, --max-episode-steps, --save (prefisso dei pesi).
+  Senza opzioni valgono i valori qui sotto e in env.py (SCENE, OBS_MODE).
 
-  Osservazione: OBS_MODE in env.py. "state" usa un MLP sui 12 valori; "camera" usa una rete
+  Osservazione: OBS_MODE in env.py (o --obs). "state" usa un MLP sui 12 valori; "camera" usa una rete
   convoluzionale sulle immagini dell'endoscopio (CameraQNetwork).
 """
 
@@ -24,6 +30,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import scene_maze
+import env as env_module
 from env import MazeEnv
 
 # =============================================================================
@@ -41,7 +48,7 @@ TARGET_UPDATE_EVERY = 1_000   # copia la rete nella rete target ogni N passi
 EPS_START, EPS_END = 1.0, 0.05
 EPS_DECAY_STEPS = 20_000      # epsilon scende linearmente da EPS_START a EPS_END
 SEED = 0
-SAVE_PATH = "dqn_maze"
+SAVE_PATH = None             # prefisso dei file dei pesi (None = "dqn_" + nome della scena)
 
 # scala le osservazioni "state" (18 valori, vedi env.py) a ordini di grandezza ~1
 OBS_SCALE = np.array([100, 100, 100,          # posizione della punta [m] -> [cm]
@@ -194,13 +201,23 @@ def epsilon(step):
 # =============================================================================
 # Training loop
 # =============================================================================
-def train():
+def train(scene=None, obs_mode=None, goal=None, camera_resolution=None, total_steps=TOTAL_STEPS,
+          max_episode_steps=MAX_EPISODE_STEPS, save_path=SAVE_PATH, deformable=None,
+          airways=None):
+    """scene: "maze" o "simple" (None = env.SCENE); obs_mode: "state" o "camera" (None =
+    env.OBS_MODE); goal: vedi env.MazeEnv; camera_resolution: lato dell'immagine [px] (None =
+    scene_maze.CAMERA_RESOLUTION); save_path: prefisso dei pesi (None = "dqn_" + scena);
+    deformable: solo scena simple, parete FEM (None = scene_simple.DEFORMABLE); airways: solo scena
+    simple, "tubes" o "block" (None = scene_simple.AIRWAY_MODEL)."""
     random.seed(SEED)
     np.random.seed(SEED)
     torch.manual_seed(SEED)
+    scene = scene or env_module.SCENE
+    save_path = save_path or "dqn_" + scene
 
-    # il tipo di osservazione ("state" o "camera") si sceglie con OBS_MODE in env.py
-    env = ScaleObservation(DiscreteActions(MazeEnv(max_steps=MAX_EPISODE_STEPS)))
+    env = ScaleObservation(DiscreteActions(MazeEnv(max_steps=max_episode_steps, scene=scene, obs_mode=obs_mode,
+                                                   goal=goal, camera_resolution=camera_resolution,
+                                                   deformable=deformable, airways=airways)))
     n_actions = env.action_space.n
 
     q_net = make_q_network(env.observation_space, n_actions).to(device)
@@ -213,7 +230,7 @@ def train():
     obs, info = env.reset(seed=SEED)
     episode, episode_return, episode_len, episode_penalty = 0, 0.0, 0, 0.0
 
-    for step in range(TOTAL_STEPS):
+    for step in range(total_steps):
         # --- scelta dell'azione (epsilon-greedy) ---
         if step < LEARNING_STARTS or random.random() < epsilon(step):
             action = env.action_space.sample()
@@ -252,8 +269,13 @@ def train():
         # --- fine episodio ---
         if terminated or truncated:
             episode += 1
+            if "route_progress" in info:   # scena "simple": strada fatta verso il goal
+                where = (f"percorso {info['route_progress'] * 1000:6.1f} mm"
+                         f"{'  GOAL' if info['goal_reached'] else ''}{'  (uscita)' if info['escaped'] else ''}")
+            else:
+                where = f"y finale {info['tip_pose'][1] * 1000:+7.2f} mm"
             print(f"episodio {episode:4d}  passo {step + 1:6d}  passi {episode_len:3d}  "
-                  f"ritorno {episode_return:8.2f}  y finale {info['tip_pose'][1] * 1000:+7.2f} mm  "
+                  f"ritorno {episode_return:8.2f}  {where}  "
                   f"penalita' contatto {episode_penalty:6.2f}"
                   f"{'  (forza eccessiva)' if info.get('unsafe_contact') else ''}  "
                   f"eps {epsilon(step):.2f}")
@@ -261,12 +283,35 @@ def train():
             episode_return, episode_len, episode_penalty = 0.0, 0, 0.0
 
         if step % 5000 == 0:
-            torch.save(q_net.state_dict(), SAVE_PATH + str(step) + ".pt")
-            print(f"pesi salvati in {SAVE_PATH + str(step) + ".pt"}")
+            torch.save(q_net.state_dict(), save_path + str(step) + ".pt")
+            print(f"pesi salvati in {save_path + str(step) + ".pt"}")
     env.close()
 
 
+def parse_args():
+    import argparse
+    p = argparse.ArgumentParser(description="Addestramento DQN del broncoscopio")
+    p.add_argument("--scene", choices=tuple(env_module.SCENES), default=None,
+                   help=f"scena (default env.SCENE = {env_module.SCENE})")
+    p.add_argument("--obs", choices=("state", "camera"), default=None,
+                   help=f"osservazione (default env.OBS_MODE = {env_module.OBS_MODE})")
+    p.add_argument("--camera-res", type=int, choices=(64, 96, 128), default=None,
+                   help=f"--obs camera: lato dell'immagine [px] (default {scene_maze.CAMERA_RESOLUTION})")
+    p.add_argument("--goal", default=None, help="solo --scene simple: deepest | random | id del nodo")
+    p.add_argument("--deformable", action=argparse.BooleanOptionalAction, default=None,
+                   help="solo --scene simple: parete dei bronchi deformabile (FEM)")
+    p.add_argument("--airways", choices=("tubes", "block"), default=None,
+                   help="solo --scene simple: tubi cavi o blocco con la cavita' (default scene_simple.AIRWAY_MODEL)")
+    p.add_argument("--steps", type=int, default=TOTAL_STEPS, help="passi totali")
+    p.add_argument("--max-episode-steps", type=int, default=MAX_EPISODE_STEPS)
+    p.add_argument("--save", default=SAVE_PATH, help="prefisso dei file dei pesi (default dqn_<scena>)")
+    return p.parse_args()
+
+
 if __name__ == "__main__":
+    args = parse_args()
     start_time = time.time()
-    train()
+    train(scene=args.scene, obs_mode=args.obs, goal=args.goal, camera_resolution=args.camera_res,
+          total_steps=args.steps, max_episode_steps=args.max_episode_steps, save_path=args.save,
+          deformable=args.deformable, airways=args.airways)
     print(f"tempo totale: {time.time() - start_time}")

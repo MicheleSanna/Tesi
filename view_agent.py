@@ -36,15 +36,23 @@ class AgentController(Sofa.Core.Controller):
         self.contacts = contacts            # ContactMonitor
         self.obs_builder = obs_builder
         self.q_net = q_net
+        self.action = None                  # comando dell'azione in corso
+        self.substep = 0                    # passi di simulazione gia' fatti dall'azione in corso
 
     def onAnimateEndEvent(self, event):
-        # come in MazeEnv: osservazione dopo il passo -> azione applicata nel passo successivo.
-        # NB: questo controller e' aggiunto dopo ContactMonitor, quindi vede gia' i contatti
-        # misurati in questo passo
+        # come in MazeEnv: un'azione dura CONTROL_SUBSTEPS passi con lo stesso comando, poi
+        # osservazione -> nuova azione. NB: questo controller e' aggiunto dopo ContactMonitor,
+        # quindi vede gia' i contatti misurati in questo passo
+        self.substep += 1
+        if self.action is not None and self.substep < scene_maze.CONTROL_SUBSTEPS:
+            self.probe_ctrl.set_command(*self.action)   # set_command vale per un solo passo
+            return
+        self.substep = 0
         obs = scale_observation(self.obs_builder(self.probe_ctrl, self.camera_ctrl, self.contacts))
         with torch.no_grad():
             action = int(self.q_net(to_tensor([obs])).argmax(dim=1).item())
-        self.probe_ctrl.set_command(*DiscreteActions.COMMANDS[action])
+        self.action = DiscreteActions.COMMANDS[action]
+        self.probe_ctrl.set_command(*self.action)
 
 
 def createScene(root):
